@@ -1,0 +1,80 @@
+version: '3.8'
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: twiggy
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  commerce-api:
+    build:
+      context: ./backend/commerce_api
+      dockerfile: Dockerfile
+    environment:
+      - DEBUG=True
+      - POSTGRES_HOST=postgres
+      - POSTGRES_DB=twiggy
+      - POSTGRES_USER=postgres
+      - POSTGRES_PASSWORD=postgres
+      - DJANGO_SECRET_KEY=dev-secret-key-change-in-production
+      - ALLOWED_HOSTS=localhost,127.0.0.1,0.0.0.0,commerce-api
+      - CORS_ALLOWED_ORIGINS=http://localhost:3000,http://frontend:3000
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ./backend/commerce_api:/app
+      - ./data:/data
+    command: >
+      sh -c "python manage.py migrate &&
+             python manage.py seed_data --data-dir /data &&
+             python manage.py runserver 0.0.0.0:8000"
+
+  mcp-server:
+    build:
+      context: ./backend/mcp_server
+      dockerfile: Dockerfile
+    environment:
+      - COMMERCE_API_URL=http://commerce-api:8000
+      - MCP_SERVER_HOST=0.0.0.0
+      - MCP_SERVER_PORT=8001
+      - JWT_SECRET=dev-secret-key-change-in-production
+    ports:
+      - "8001:8001"
+    depends_on:
+      - commerce-api
+    volumes:
+      - ./backend/mcp_server:/app
+
+  frontend:
+    build:
+      context: ./frontend/genie
+      dockerfile: Dockerfile
+    environment:
+      - NEXT_PUBLIC_COMMERCE_API_URL=http://localhost:8000
+      - NEXT_PUBLIC_MCP_SERVER_URL=http://localhost:8001
+    ports:
+      - "3000:3000"
+    depends_on:
+      - commerce-api
+      - mcp-server
+    volumes:
+      - ./frontend/genie:/app
+      - /app/node_modules
+      - /app/.next
+
+volumes:
+  postgres_data:
