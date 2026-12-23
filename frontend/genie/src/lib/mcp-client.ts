@@ -1,145 +1,178 @@
-import type {
-  Restaurant,
-  Dish,
-  Cart,
-  CartItem,
-  OrderPreview,
-  Order,
-  TrackOrderResponse,
-  SearchRestaurantsParams,
-} from '@/types';
+import { z } from "zod"
 
-const MCP_SERVER_URL = process.env.NEXT_PUBLIC_MCP_SERVER_URL || 'http://localhost:8001';
-const COMMERCE_API_URL = process.env.NEXT_PUBLIC_COMMERCE_API_URL || 'http://localhost:8000';
+// MCP Tool schemas
+export const searchRestaurantsSchema = z.object({
+  city: z.string().optional(),
+  cuisine: z.string().optional(),
+  min_rating: z.number().optional(),
+  max_price: z.number().optional(),
+  max_eta: z.number().optional(),
+  diet: z.string().optional(),
+  allergens: z.array(z.string()).optional(),
+})
 
-class MCPClient {
-  private token: string | null = null;
-  private baseUrl: string;
+export const getMenuSchema = z.object({
+  restaurant_id: z.string(),
+})
 
-  constructor(baseUrl: string = MCP_SERVER_URL) {
-    this.baseUrl = baseUrl;
+export const addToCartSchema = z.object({
+  dish_id: z.string(),
+  quantity: z.number().default(1),
+})
+
+export const viewCartSchema = z.object({})
+
+export const previewOrderSchema = z.object({})
+
+export const placeOrderSchema = z.object({
+  confirmation_id: z.string(),
+})
+
+export const trackOrderSchema = z.object({
+  order_id: z.number(),
+})
+
+export const cancelOrderSchema = z.object({
+  order_id: z.number(),
+})
+
+export type SearchRestaurantsInput = z.infer<typeof searchRestaurantsSchema>
+export type GetMenuInput = z.infer<typeof getMenuSchema>
+export type AddToCartInput = z.infer<typeof addToCartSchema>
+export type ViewCartInput = z.infer<typeof viewCartSchema>
+export type PreviewOrderInput = z.infer<typeof previewOrderSchema>
+export type PlaceOrderInput = z.infer<typeof placeOrderSchema>
+export type TrackOrderInput = z.infer<typeof trackOrderSchema>
+export type CancelOrderInput = z.infer<typeof cancelOrderSchema>
+
+export type MCPToolName =
+  | "search_restaurants"
+  | "get_menu"
+  | "add_to_cart"
+  | "view_cart"
+  | "preview_order"
+  | "place_order"
+  | "track_order"
+  | "cancel_order"
+
+export interface MCPToolCall {
+  name: MCPToolName
+  arguments: Record<string, unknown>
+}
+
+export interface MCPToolResult {
+  success: boolean
+  data?: unknown
+  error?: string
+}
+
+const COMMERCE_API_URL = process.env.NEXT_PUBLIC_COMMERCE_API_URL || "http://localhost:8000"
+
+async function callAPI(
+  method: string,
+  path: string,
+  token: string,
+  data?: Record<string, unknown>
+): Promise<unknown> {
+  const response = await fetch(`${COMMERCE_API_URL}${path}`, {
+    method,
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${token}`,
+    },
+    body: data ? JSON.stringify(data) : undefined,
+  })
+
+  if (!response.ok) {
+    const error = await response.text()
+    throw new Error(error || `API error: ${response.status}`)
   }
 
-  setToken(token: string) {
-    this.token = token;
-  }
+  return response.json()
+}
 
-  clearToken() {
-    this.token = null;
-  }
+export async function executeMCPTool(
+  toolName: MCPToolName,
+  args: Record<string, unknown>,
+  token: string
+): Promise<MCPToolResult> {
+  try {
+    let result: unknown
 
-  private async request<T>(method: string, path: string, body?: any): Promise<T> {
-    const headers: HeadersInit = {
-      'Content-Type': 'application/json',
-    };
-
-    if (this.token) {
-      headers['Authorization'] = `Bearer ${this.token}`;
+    switch (toolName) {
+      case "search_restaurants":
+        result = await callAPI("GET", "/api/restaurants/search", token, undefined, args)
+        break
+      case "get_menu":
+        result = await callAPI("GET", `/api/restaurants/${args.restaurant_id}/menu`, token)
+        break
+      case "add_to_cart":
+        result = await callAPI("POST", "/api/cart/items", token, args)
+        break
+      case "view_cart":
+        result = await callAPI("GET", "/api/cart", token)
+        break
+      case "preview_order":
+        result = await callAPI("POST", "/api/cart/preview", token)
+        break
+      case "place_order":
+        result = await callAPI("POST", "/api/cart/place", token, args)
+        break
+      case "track_order":
+        result = await callAPI("GET", `/api/cart/orders/${args.order_id}`, token)
+        break
+      case "cancel_order":
+        result = await callAPI("POST", `/api/cart/orders/${args.order_id}/cancel`, token)
+        break
+      default:
+        throw new Error(`Unknown tool: ${toolName}`)
     }
 
-    const response = await fetch(`${this.baseUrl}${path}`, {
-      method,
-      headers,
-      body: body ? JSON.stringify(body) : undefined,
-    });
-
-    if (!response.ok) {
-      const error = await response.json().catch(() => ({ detail: 'Request failed' }));
-      throw new Error(error.detail || `HTTP ${response.status}`);
-    }
-
-    return response.json();
-  }
-
-  // Restaurant search
-  async searchRestaurants(params: SearchRestaurantsParams = {}): Promise<{ restaurants: Restaurant[]; count: number }> {
-    const queryParams = new URLSearchParams();
-    Object.entries(params).forEach(([key, value]) => {
-      if (value !== undefined && value !== null) {
-        queryParams.append(key, String(value));
-      }
-    });
-
-    return this.request('GET', `/mcp/tools/search_restaurants?${queryParams.toString()}`);
-  }
-
-  async getMenu(restaurantId: string): Promise<{ restaurant_id: string; restaurant_name: string; dishes: Dish[] }> {
-    return this.request('POST', '/mcp/tools/get_menu', { restaurant_id: restaurantId });
-  }
-
-  // Cart operations
-  async addToCart(dishId: string, quantity: number = 1): Promise<Cart> {
-    return this.request('POST', '/mcp/tools/add_to_cart', { dish_id: dishId, quantity });
-  }
-
-  async viewCart(): Promise<Cart> {
-    return this.request('GET', '/mcp/tools/view_cart');
-  }
-
-  async previewOrder(): Promise<OrderPreview> {
-    return this.request('POST', '/mcp/tools/preview_order');
-  }
-
-  async placeOrder(confirmationId: string): Promise<Order> {
-    return this.request('POST', '/mcp/tools/place_order', { confirmation_id: confirmationId });
-  }
-
-  async trackOrder(orderId: string): Promise<TrackOrderResponse> {
-    return this.request('POST', '/mcp/tools/track_order', { order_id: orderId });
-  }
-
-  async cancelOrder(orderId: string): Promise<{ message: string }> {
-    return this.request('POST', '/mcp/tools/cancel_order', { order_id: orderId });
-  }
-
-  // Direct Commerce API calls for auth
-  async login(email: string, password: string): Promise<{ access: string; refresh: string; user: any }> {
-    const response = await fetch(`${COMMERCE_API_URL}/api/auth/login/`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, password }),
-    });
-
-    if (!response.ok) {
-      const error = await response.json();
-      throw new Error(error.detail || 'Login failed');
-    }
-
-    const data = await response.json();
-    this.setToken(data.access);
-    return data;
-  }
-
-  async register(userData: {
-    username: string;
-    email: string;
-    password: string;
-    password_confirm: string;
-    diet: string;
-    allergens: string[];
-    city: string;
-    address: string;
-    default_budget: number;
-  }): Promise<{ access: string; refresh: string; user: any }> {
-    const response = await fetch(`${COMMERCE_API_URL}/api/auth/register/`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(userData),
-    });
-
-    if (!response.ok) {
-      const error = await response.json();
-      throw new Error(error.detail || 'Registration failed');
-    }
-
-    const data = await response.json();
-    this.setToken(data.access);
-    return data;
-  }
-
-  async getProfile(): Promise<any> {
-    return this.request('GET', '/api/auth/profile/');
+    return { success: true, data: result }
+  } catch (error) {
+    return { success: false, error: error instanceof Error ? error.message : "Unknown error" }
   }
 }
 
-export const mcpClient = new MCPClient();
+export const toolDefinitions = [
+  {
+    name: "search_restaurants",
+    description: "Search for restaurants with filters like city, cuisine, price, rating, diet, allergens",
+    parameters: searchRestaurantsSchema,
+  },
+  {
+    name: "get_menu",
+    description: "Get the menu for a specific restaurant",
+    parameters: getMenuSchema,
+  },
+  {
+    name: "add_to_cart",
+    description: "Add a dish to the cart",
+    parameters: addToCartSchema,
+  },
+  {
+    name: "view_cart",
+    description: "View current cart contents",
+    parameters: viewCartSchema,
+  },
+  {
+    name: "preview_order",
+    description: "Preview order and get a confirmation ID",
+    parameters: previewOrderSchema,
+  },
+  {
+    name: "place_order",
+    description: "Place the order using confirmation ID from preview_order",
+    parameters: placeOrderSchema,
+  },
+  {
+    name: "track_order",
+    description: "Track order status",
+    parameters: trackOrderSchema,
+  },
+  {
+    name: "cancel_order",
+    description: "Cancel an order",
+    parameters: cancelOrderSchema,
+  },
+]

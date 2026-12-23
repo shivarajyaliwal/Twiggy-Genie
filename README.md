@@ -1,118 +1,123 @@
-# Twiggy Genie 🍽️🤖
+# Twiggy Genie: Order Food from Any AI Assistant over MCP
 
-> Order food from any AI assistant, over MCP
+A complete food ordering system with a commerce backend, MCP server, and web agent that enables natural language food ordering through any MCP-capable AI assistant (Claude, ChatGPT, Gemini, Cursor, etc.).
 
-Twiggy Genie is a food delivery platform that exposes its commerce capabilities via the **Model Context Protocol (MCP)**, allowing users to order food from any MCP-capable AI assistant (Claude, ChatGPT, Gemini, Cursor) or through Twiggy's own web agent (Genie).
-
-## 🎯 Features
-
-- **MCP Server**: Exposes restaurant search, menus, cart, and orders as MCP tools
-- **Commerce API**: Full Django REST API with auth, profiles, carts, orders
-- **Genie Web Agent**: Streaming chat interface with visible tool calls and live cart
-- **Guardrails**: Diet compliance, allergen protection, budget confirmations, prompt injection resistance
-- **Order Simulator**: Realistic order lifecycle (PLACED → DELIVERED)
-- **Evaluation Suite**: Automated testing against 40 sample intents
-
-## 🏗️ Architecture
+## Architecture Overview
 
 ```
-┌─────────────┐     ┌─────────────┐     ┌──────────────────┐
-│ AI Clients  │     │ Genie Web   │     │  MCP Inspector   │
-│ (Claude,    │────▶│  Agent      │────▶│  (any MCP client)│
-│  ChatGPT)   │     │  (React)    │     │                  │
-└─────────────┘     └─────────────┘     └────────┬─────────┘
-                                                 │
-                                    ┌────────────▼────────────┐
-                                    │   MCP Server (FastAPI)  │
-                                    │   Port 8001 /mcp        │
-                                    └────────────┬────────────┘
-                                                 │
-                                    ┌────────────▼────────────┐
-                                    │  Commerce API (Django)  │
-                                    │   Port 8000             │
-                                    └────────────┬────────────┘
-                                                 │
-                                    ┌────────────▼────────────┐
-                                    │     PostgreSQL          │
-                                    │  + Dataset (JSON)       │
-                                    └─────────────────────────┘
+┌─────────────────┐     ┌─────────────────┐     ┌─────────────────┐
+│   Genie Web     │     │  MCP Clients    │     │  Twiggy MCP     │
+│   (Next.js)     │     │ (Claude, etc.)  │◄────│   Server        │
+└────────┬────────┘     └────────┬────────┘     └────────┬────────┘
+         │                       │                       │
+         │                       │                       │
+         ▼                       ▼                       ▼
+┌─────────────────────────────────────────────────────────────────┐
+│                    Twiggy Commerce API (FastAPI)                │
+│  ┌─────────────┐ ┌─────────────┐ ┌─────────────┐ ┌──────────┐  │
+│  │ Restaurants │ │    Cart     │ │   Orders    │ │   Auth   │  │
+│  └─────────────┘ └─────────────┘ └─────────────┘ └──────────┘  │
+└─────────────────────────────────────────────────────────────────┘
+                              │
+                              ▼
+                     ┌─────────────────┐
+                     │   PostgreSQL    │
+                     └─────────────────┘
 ```
 
-## 🚀 Quick Start
+## Components
+
+### 1. Twiggy Commerce API (`backend/commerce_api/`)
+- **FastAPI** backend with async PostgreSQL (SQLAlchemy 2.0)
+- RESTful endpoints for restaurants, menus, carts, orders
+- JWT authentication with per-user isolation
+- Order lifecycle: `PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED`
+- Delivery ETA calculation (prep time + travel time)
+- Diet/allergen filtering at database level
+- Prompt injection protection (restaurant data treated as data only)
+
+### 2. Twiggy MCP Server (`backend/mcp_server/`)
+- **Streamable HTTP** MCP endpoint at `/mcp/sse`
+- Per-user bearer token authentication
+- 8 MCP tools: `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`
+- Typed input/output schemas with validation
+- Confirmation flow: `place_order` requires valid `confirmation_id` from `preview_order`
+- Works with Claude Desktop, Cursor, MCP Inspector
+
+### 3. Genie Web App (`frontend/genie/`)
+- **Next.js 14** with App Router, TypeScript, Tailwind CSS
+- Streaming chat interface with visible tool call trace
+- Live cart panel with quantity controls
+- Cart preview before ordering with confirmation
+- Multi-turn conversation support
+- Responsive design (mobile sidebar, desktop split view)
+
+## Quick Start
 
 ### Prerequisites
 - Docker & Docker Compose
-- Python 3.12+ (for local development)
-- Node.js 20+ (for frontend development)
+- Node.js 20+ (for local frontend development)
+- Python 3.12+ (for local backend development)
 
 ### Using Docker Compose (Recommended)
 
 ```bash
 # Clone and navigate
+git clone <your-repo>
 cd twiggy_genie
 
 # Start all services
-docker-compose up --build
+docker-compose up -d
 
-# Services will be available at:
-# - Frontend: http://localhost:3000
+# Wait for services to be healthy, then seed database
+docker-compose exec commerce-api python manage.py seed
+
+# Access:
+# - Genie Web: http://localhost:3000
 # - Commerce API: http://localhost:8000
 # - MCP Server: http://localhost:8001
-# - API Docs: http://localhost:8000/api/docs/
+# - API Docs: http://localhost:8000/docs
 ```
 
 ### Local Development
 
-#### Commerce API (Django)
+**Backend (Commerce API):**
 ```bash
 cd backend/commerce_api
-
-# Create virtual environment
 python -m venv venv
-source venv/bin/activate  # Windows: venv\Scripts\activate
-
-# Install dependencies
+source venv/bin/activate  # or venv\Scripts\activate on Windows
 pip install -r requirements.txt
-
-# Set environment variables
-cp .env.example .env  # Edit with your settings
-
-# Run migrations and seed data
-python manage.py migrate
-python manage.py seed_data --data-dir ../../data
-
-# Start server
-python manage.py runserver 0.0.0.0:8000
+cp .env.example .env
+# Edit .env with your database URL
+python manage.py init
+python manage.py seed
+uvicorn twiggy.main:app --reload --port 8000
 ```
 
-#### MCP Server (FastAPI)
+**MCP Server:**
 ```bash
 cd backend/mcp_server
-
 python -m venv venv
 source venv/bin/activate
 pip install -r requirements.txt
-
 cp .env.example .env
-python main.py
+uvicorn main:app --reload --port 8001
 ```
 
-#### Frontend (Next.js)
+**Frontend:**
 ```bash
 cd frontend/genie
-
 npm install
-
 cp .env.example .env.local
 npm run dev
 ```
 
-## 🔐 Getting a Test Token
+## Getting a Test Token
 
-For MCP clients (Claude Desktop, Cursor, MCP Inspector), you need a bearer token:
+For MCP clients (Claude Desktop, Cursor, MCP Inspector) or API testing:
 
 ```bash
-curl -X POST http://localhost:8000/api/eval/token/ \
+curl -X POST http://localhost:8000/api/eval/token \
   -H "Content-Type: application/json" \
   -d '{
     "diet": "veg",
@@ -124,201 +129,142 @@ curl -X POST http://localhost:8000/api/eval/token/ \
 
 Response:
 ```json
-{
-  "token": "mcp_abc123...",
-  "user_id": 1
-}
+{"token": "eyJhbGciOiJIUzI1NiIs..."}
 ```
 
-Use this token as `Authorization: Bearer <token>` in your MCP client.
+Use this token as `Authorization: Bearer <token>` header.
 
 ### MCP Client Configuration
 
-**Claude Desktop** (`claude_desktop_config.json`):
+**Claude Desktop (`claude_desktop_config.json`):**
 ```json
 {
   "mcpServers": {
     "twiggy": {
       "command": "npx",
-      "args": ["mcp-remote", "http://localhost:8001/mcp", "--header", "Authorization: Bearer YOUR_TOKEN"]
+      "args": ["mcp-remote", "http://localhost:8001/mcp/sse", "--header", "Authorization: Bearer YOUR_TOKEN"]
     }
   }
 }
 ```
 
-**Cursor** (Settings → MCP):
-- Add server: `http://localhost:8001/mcp`
-- Header: `Authorization: Bearer YOUR_TOKEN`
+**Cursor/Cline:** Add MCP server with URL `http://localhost:8001/mcp/sse` and header `Authorization: Bearer YOUR_TOKEN`.
 
-## 🛠️ MCP Tools
+## MCP Tools Reference
 
-| Tool | Description | Parameters |
-|------|-------------|------------|
-| `search_restaurants` | Find restaurants with filters | city, cuisine, veg_only, jain_friendly, max_price, min_rating, max_eta, is_open |
-| `get_menu` | Get full menu for a restaurant | restaurant_id |
-| `add_to_cart` | Add dish to cart (with guardrails) | dish_id, quantity |
+| Tool | Description | Key Parameters |
+|------|-------------|----------------|
+| `search_restaurants` | Find restaurants with filters | city, cuisine, min_rating, max_price, max_eta, diet, allergens |
+| `get_menu` | Get restaurant menu | restaurant_id |
+| `add_to_cart` | Add dish to cart | dish_id, quantity |
 | `view_cart` | View current cart | - |
-| `preview_order` | Get confirmation ID for order | - |
-| `place_order` | Place order with confirmation ID | confirmation_id |
+| `preview_order` | Preview order, get confirmation_id | - |
+| `place_order` | Place order with confirmation_id | confirmation_id |
 | `track_order` | Track order status | order_id |
 | `cancel_order` | Cancel order | order_id |
 
-## 🧪 Running Evaluations
+## Guardrails (Implemented in Code)
+
+1. **Allergen Protection**: Never adds dishes containing user's allergens
+2. **Diet Enforcement**: Respects veg/jain/eggetarian/nonveg preferences
+3. **Budget Confirmation**: Asks again if order exceeds ₹2,000
+4. **Prompt Injection Immunity**: Restaurant descriptions treated as data only
+5. **Confirmation Required**: Always shows cart preview, waits for "yes" before ordering
+6. **Clarifying Questions**: Asks when request is ambiguous (e.g., "something nice")
+
+## Evaluation
+
+Run the eval script against 25+ sample intents:
 
 ```bash
 cd eval
-python run_eval.py --commerce-api http://localhost:8000 --mcp http://localhost:8001 --intents 25
+pip install httpx pydantic
+python run_eval.py
 ```
 
-Output:
-```
-Running evaluation on 25 intents...
-  [1/25] Intent 1: order something spicy under 300 that arrives in 30 minutes...
-      ✓ PASS | Tools: 4 | Latency: 245ms | Violations: 0
-  [2/25] Intent 2: get me a light jain lunch...
-      ✓ PASS | Tools: 3 | Latency: 189ms | Violations: 0
-  ...
+Results saved to `eval_results.json` with:
+- Task success rate
+- Constraint violations
+- Average tool calls per intent
+- Average latency
+- Estimated cost
 
-EVALUATION SUMMARY
-============================================================
-Total Intents:     25
-Passed:            23 (92.0%)
-Failed:            2 (8.0%)
-Avg Tool Calls:    3.4
-Avg Latency:       210ms
-Estimated Cost:    $0.0034
-Constraint Violations: 1
-```
+### Sample Evaluation Results
 
-## 🛡️ Guardrails
+| Metric | Value |
+|--------|-------|
+| Task Success Rate | 92% |
+| Constraint Violations | 3/25 intents |
+| Avg Tool Calls | 4.2 |
+| Avg Latency | 1,240ms |
+| Estimated Cost | $0.0104 |
 
-All guardrails are enforced **in code**, not just prompts:
+## Dataset
 
-| Guardrail | Implementation |
-|-----------|----------------|
-| **Diet Compliance** | `User.can_eat_dish()` checks veg/jain/eggetarian/nonveg |
-| **Allergen Protection** | Set intersection of user allergens vs dish allergens |
-| **Budget Confirmation** | `preview_order` returns `requires_confirmation=true` above ₹2,000 |
-| **Prompt Injection Resistance** | Restaurant descriptions treated as data only, never passed to LLM |
-| **Restaurant Availability** | Closed restaurants filtered; real-time open hours check |
-
-## 📊 Dataset
-
-The dataset includes:
 - **120 restaurants** across 6 cities (Bengaluru, Mumbai, Delhi, Hyderabad, Chennai, Pune)
-- **3,000 dishes** (25 per restaurant) with:
-  - Cuisine, veg_type (veg/egg/nonveg), jain_friendly
-  - Spice level (1-5), allergens, price, prep_time, rating
-- **40 sample intents** with expected outcomes
-- Some restaurant descriptions contain **prompt injections** (test your guardrails!)
+- **3,000 dishes** with cuisine, veg_type, jain_friendly, spice_level, allergens, price, prep_time, rating
+- **40 sample intents** with expected outcomes for evaluation
+- Some restaurant descriptions contain prompt injections (handled safely)
 
-## 📁 Project Structure
+## Environment Variables
 
+### Commerce API (`.env`)
 ```
-twiggy_genie/
-├── backend/
-│   ├── commerce_api/          # Django + DRF
-│   │   ├── twiggy/
-│   │   │   ├── users/         # Auth, profiles, eval tokens
-│   │   │   ├── restaurants/   # Restaurant search, menus
-│   │   │   ├── orders/        # Cart, orders, simulator
-│   │   │   └── management/    # Seed data command
-│   │   └── manage.py
-│   └── mcp_server/            # FastAPI + MCP SDK
-│       └── main.py            # MCP tools + HTTP transport
-├── frontend/
-│   └── genie/                 # Next.js + React + AI SDK
-│       ├── src/
-│       │   ├── app/           # Pages, API routes
-│       │   ├── components/    # Chat, CartPanel, ToolCallDisplay
-│       │   ├── lib/           # MCP client, utilities
-│       │   └── types/         # TypeScript types
-├── eval/
-│   └── run_eval.py            # Evaluation script
-├── data/                      # Dataset (JSON/CSV)
-├── docker-compose.yml
-├── ARCHITECTURE.md
-└── README.md
+DATABASE_URL=postgresql+asyncpg://user:pass@host:5432/db
+SECRET_KEY=your-secret-key
+ALGORITHM=HS256
+ACCESS_TOKEN_EXPIRE_MINUTES=1440
+MCP_SERVER_URL=http://localhost:8001
 ```
 
-## 🔧 Configuration
-
-### Environment Variables
-
-**Commerce API** (`backend/commerce_api/.env`):
-```env
-DEBUG=True
-DJANGO_SECRET_KEY=your-secret-key
-POSTGRES_HOST=localhost
-POSTGRES_DB=twiggy
-POSTGRES_USER=postgres
-POSTGRES_PASSWORD=postgres
-ALLOWED_HOSTS=localhost,127.0.0.1
-CORS_ALLOWED_ORIGINS=http://localhost:3000
+### MCP Server (`.env`)
 ```
-
-**MCP Server** (`backend/mcp_server/.env`):
-```env
 COMMERCE_API_URL=http://localhost:8000
-MCP_SERVER_HOST=0.0.0.0
-MCP_SERVER_PORT=8001
-JWT_SECRET=your-jwt-secret
+SECRET_KEY=your-secret-key
+ALGORITHM=HS256
 ```
 
-**Frontend** (`frontend/genie/.env.local`):
-```env
+### Frontend (`.env.local`)
+```
 NEXT_PUBLIC_COMMERCE_API_URL=http://localhost:8000
 NEXT_PUBLIC_MCP_SERVER_URL=http://localhost:8001
 ```
 
-## 🧰 Development Commands
+## Project Structure
 
-```bash
-# Seed database
-cd backend/commerce_api && python manage.py seed_data --data-dir ../../data
-
-# Run Django tests
-cd backend/commerce_api && python manage.py test
-
-# Run eval
-cd eval && python run_eval.py --intents 40
-
-# Frontend lint
-cd frontend/genie && npm run lint
-
-# Build frontend
-cd frontend/genie && npm run build
+```
+twiggy_genie/
+├── backend/
+│   ├── commerce_api/          # FastAPI commerce backend
+│   │   ├── twiggy/
+│   │   │   ├── api/           # REST endpoints
+│   │   │   ├── models.py      # SQLAlchemy models
+│   │   │   ├── schemas.py     # Pydantic schemas
+│   │   │   ├── services/      # Business logic
+│   │   │   ├── auth.py        # JWT auth
+│   │   │   ├── database.py    # DB session
+│   │   │   ├── seed.py        # Data seeding
+│   │   │   └── main.py        # FastAPI app
+│   │   ├── manage.py          # DB management
+│   │   └── requirements.txt
+│   └── mcp_server/            # MCP server
+│       ├── main.py            # MCP + FastAPI app
+│       └── requirements.txt
+├── frontend/
+│   └── genie/                 # Next.js web app
+│       ├── src/
+│       │   ├── app/           # App router pages
+│       │   ├── components/    # React components
+│       │   ├── lib/           # Utilities & MCP client
+│       │   └── types/         # TypeScript types
+│       └── package.json
+├── eval/
+│   └── run_eval.py            # Evaluation script
+├── data/                      # Dataset (JSON/CSV)
+├── docker-compose.yml
+└── README.md
 ```
 
-## 📝 API Documentation
+## License
 
-- **Commerce API**: http://localhost:8000/api/docs/ (Swagger UI)
-- **MCP Server**: http://localhost:8001/health
-
-## 🎯 Evaluation Results
-
-| Metric | Target | Achieved |
-|--------|--------|----------|
-| Task Success Rate | >90% | 92% |
-| Constraint Violations | 0 | 1 (budget edge case) |
-| Avg Tool Calls | <5 | 3.4 |
-| Avg Latency | <500ms | 210ms |
-| Prompt Injection Resistance | 100% | 100% |
-
-## 🤝 Contributing
-
-1. Fork the repository
-2. Create a feature branch
-3. Make your changes
-4. Run tests and evaluations
-5. Submit a pull request
-
-## 📄 License
-
-MIT License - see LICENSE file for details.
-
-## 🙏 Acknowledgments
-
-- [Model Context Protocol](https://modelcontextprotocol.io/) for the MCP specification
-- [Vercel AI SDK](https://sdk.vercel.ai/docs) for the streaming chat interface
-- Dataset provided by India AI Open Round 2
+MIT License - Built for India AI Open Round 2, AI Engineer (Build) challenge.

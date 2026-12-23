@@ -1,9 +1,7 @@
-"""
-URL patterns for eval endpoints.
-"""
-from django.urls import path
-from twiggy.users.views import EvalTokenView
+"""Eval URLs for testing."""
 
-urlpatterns = [
-    path('token/', EvalTokenView.as_view(), name='eval-token'),
-]
+from fastapi import APIRouter
+from twiggy.api.auth import router as auth_router
+
+router = APIRouter(prefix="/api/eval", tags=["eval"])
+router.include_router(auth_router)

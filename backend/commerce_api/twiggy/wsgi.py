@@ -1,8 +1,5 @@
-"""
-WSGI config for Twiggy Commerce API.
-"""
-import os
-from django.core.wsgi import get_wsgi_application
+"""WSGI entry point for compatibility."""
 
-os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'twiggy.settings')
-application = get_wsgi_application()
+from twiggy.main import app
+
+application = app

@@ -1,21 +1,19 @@
-import type { Metadata } from 'next';
-import './globals.css';
+import type { Metadata } from "next"
+import "./globals.css"
 
 export const metadata: Metadata = {
-  title: 'Twiggy Genie - AI Food Ordering',
-  description: 'Order food from any AI assistant using Twiggy Genie',
-};
+  title: "Twiggy Genie - Order Food with AI",
+  description: "Order food from any restaurant using natural language",
+}
 
 export default function RootLayout({
   children,
 }: {
-  children: React.ReactNode;
+  children: React.ReactNode
 }) {
   return (
-    <html lang="en" suppressHydrationWarning>
-      <body className="min-h-screen bg-gray-50 dark:bg-gray-950">
-        {children}
-      </body>
+    <html lang="en">
+      <body className="min-h-screen bg-gray-50 dark:bg-gray-900">{children}</body>
     </html>
-  );
+  )
 }

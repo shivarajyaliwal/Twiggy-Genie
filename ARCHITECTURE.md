@@ -1,351 +1,296 @@
 # Twiggy Genie - Architecture Document
 
-## Overview
+## System Overview
 
-Twiggy Genie is a food delivery platform that exposes its commerce capabilities via MCP (Model Context Protocol), allowing users to order food from any AI assistant (Claude, ChatGPT, Gemini) or through Twiggy's own web agent (Genie).
+Twiggy Genie is a three-component system enabling natural language food ordering via MCP (Model Context Protocol):
 
-## System Architecture
+1. **Twiggy Commerce API** - Core backend with restaurants, menus, carts, orders
+2. **Twiggy MCP Server** - Exposes commerce tools via MCP for AI assistants
+3. **Genie Web App** - Twiggy's own web agent using the same MCP tools
 
-```
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                            TWIGGY GENIE ARCHITECTURE                        │
-├─────────────────────────────────────────────────────────────────────────────┤
-│                                                                             │
-│  ┌──────────────┐     ┌──────────────┐     ┌──────────────┐               │
-│  │   AI Client  │     │   Genie Web  │     │  MCP Client  │               │
-│  │ (Claude,     │     │    Agent     │     │  (Inspector, │               │
-│  │  ChatGPT,    │     │  (React)     │     │   Cursor)    │               │
-│  │  Gemini)     │     │              │     │              │               │
-│  └──────┬───────┘     └──────┬───────┘     └──────┬───────┘               │
-│         │                    │                    │                        │
-│         └────────────────────┼────────────────────┘                        │
-│                              ▼                                             │
-│                    ┌───────────────────┐                                  │
-│                    │   MCP Server      │                                  │
-│                    │   (FastAPI)       │                                  │
-│                    │   Port: 8001      │                                  │
-│                    │   /mcp endpoint   │                                  │
-│                    └─────────┬─────────┘                                  │
-│                              │                                           │
-│                              ▼                                           │
-│                    ┌───────────────────┐                                  │
-│                    │  Commerce API     │                                  │
-│                    │  (Django + DRF)   │                                  │
-│                    │  Port: 8000       │                                  │
-│                    └─────────┬─────────┘                                  │
-│                              │                                           │
-│              ┌───────────────┼───────────────┐                           │
-│              ▼               ▼               ▼                           │
-│       ┌────────────┐ ┌────────────┐ ┌────────────┐                      │
-│       │ PostgreSQL │ │  Dataset   │ │  Simulator │                      │
-│       │  Database  │ │  (JSON)    │ │  (Order    │                      │
-│       │            │ │            │ │  Status)   │                      │
-│       └────────────┘ └────────────┘ └────────────┘                      │
-│                                                                             │
-└─────────────────────────────────────────────────────────────────────────────┘
+## Data Model
+
+### Users
+```sql
+users:
+  - id (PK)
+  - email (unique)
+  - hashed_password
+  - name
+  - address, lat, lng, city
+  - diet: enum(veg, nonveg, jain, eggetarian)
+  - allergens: JSON array
+  - budget: integer (default 500)
+  - created_at
 ```
 
-## Components
-
-### 1. Twiggy Commerce API (Django + DRF)
-
-**Location**: `backend/commerce_api/`
-
-**Responsibilities**:
-- User authentication (JWT-based)
-- User profiles with diet, allergens, city, budget
-- Restaurant and dish management (seeded from dataset)
-- Restaurant search with filters
-- Cart management
-- Order lifecycle management
-- Order status simulator
-- Test token generation endpoint (`/api/eval/token`)
-
-**Key Models**:
-- `User` - Extended Django user with diet, allergens, city, address, budget
-- `Restaurant` - 120 restaurants across 6 cities
-- `Dish` - 3,000 dishes with veg_type, allergens, spice_level, price, prep_time
-- `Cart` / `CartItem` - Per-user shopping cart
-- `Order` - Order with status lifecycle (PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED)
-- `OrderStatusLog` - Audit trail for order tracking
-
-**API Endpoints**:
-- `POST /api/auth/register/` - User registration
-- `POST /api/auth/login/` - User login
-- `GET/PATCH /api/auth/profile/` - User profile
-- `POST /api/eval/token/` - Generate test token
-- `GET /api/restaurants/` - Search restaurants with filters
-- `GET /api/restaurants/{id}/` - Get restaurant with menu
-- `GET /api/orders/cart/` - View cart
-- `POST /api/orders/cart/add/` - Add to cart
-- `POST /api/orders/cart/preview/` - Preview order (returns confirmation_id)
-- `POST /api/orders/cart/place/` - Place order (requires confirmation_id)
-- `GET /api/orders/` - List user orders
-- `GET /api/orders/{id}/track/` - Track order
-- `POST /api/orders/{id}/cancel/` - Cancel order
-
-### 2. Twiggy MCP Server (FastAPI + MCP SDK)
-
-**Location**: `backend/mcp_server/`
-
-**Responsibilities**:
-- Expose commerce functionality as MCP tools
-- Streamable HTTP transport at `/mcp`
-- Per-user bearer token authentication
-- Tool input/output validation with Pydantic
-- Forward requests to Commerce API
-
-**MCP Tools**:
-1. `search_restaurants` - Search with filters (city, cuisine, diet, price, rating, ETA)
-2. `get_menu` - Get full menu for a restaurant
-3. `add_to_cart` - Add dish to cart (with guardrails)
-4. `view_cart` - View current cart
-5. `preview_order` - Generate confirmation ID for order
-6. `place_order` - Place order using confirmation ID
-7. `track_order` - Track order status
-8. `cancel_order` - Cancel order
-
-**Authentication**:
-- Bearer token in Authorization header
-- Token maps to user in Commerce API
-- All tools require authentication
-
-### 3. Genie Web Agent (React + Next.js + Vercel AI SDK)
-
-**Location**: `frontend/genie/`
-
-**Responsibilities**:
-- Streaming chat interface
-- Visible tool call trace
-- Live cart panel
-- Natural language ordering
-- Multi-turn conversation support
-- Order confirmation flow
-
-**Features**:
-- Real-time chat with AI assistant
-- Tool call visualization (pending/completed/error)
-- Cart sidebar with quantity controls
-- Order preview with confirmation
-- Mobile-responsive design
-- Dark mode support
-
-## Data Flow
-
-### Order Placement Flow
-
-```
-User: "Order spicy vegetarian food under 300 rupees"
-        │
-        ▼
-Genie Agent (LLM) parses intent
-        │
-        ▼
-search_restaurants(city="Bengaluru", veg_only=true, max_price=300)
-        │
-        ▼
-get_menu(restaurant_id="R001")
-        │
-        ▼
-add_to_cart(dish_id="D0001", quantity=1)
-        │   └─► Guardrails check: diet=veg, allergens=[], dish.veg_type=veg ✓
-        │
-        ▼
-view_cart() → Shows cart to user
-        │
-        ▼
-User: "Yes, order it"
-        │
-        ▼
-preview_order() → Returns confirmation_id (10 min TTL)
-        │
-        ▼
-place_order(confirmation_id="conf_abc123")
-        │   └─► Validates confirmation_id not expired
-        │   └─► Checks restaurant still open
-        │
-        ▼
-Order created with status=PLACED
-        │
-        ▼
-Simulator advances status: ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED
+### Restaurants
+```sql
+restaurants:
+  - id (PK, e.g., R001-R120)
+  - name
+  - city (indexed)
+  - cuisine
+  - description (may contain prompt injections)
+  - lat, lng
+  - rating
+  - open_hours
+  - is_open (boolean, indexed with city)
+  - price_band (1-4)
 ```
 
-### Confirmation ID Flow
+### Dishes
+```sql
+dishes:
+  - id (PK, e.g., D0001-D3000)
+  - restaurant_id (FK, indexed)
+  - name
+  - veg_type: veg/egg/nonveg
+  - jain_friendly: boolean
+  - spice_level: 1-5
+  - allergens: JSON array
+  - price: integer (rupees)
+  - prep_minutes: integer
+  - rating
+```
 
-The confirmation ID is a critical safety mechanism:
+### Carts
+```sql
+carts:
+  - id (PK)
+  - user_id (FK, indexed)
+  - created_at, updated_at
 
-1. **preview_order** creates an Order in "preview" state and generates a unique `confirmation_id` (format: `conf_{16_chars}`)
-2. **confirmation_id** has 10-minute TTL (configurable)
-3. **place_order** requires valid, unexpired `confirmation_id`
-4. On successful placement: confirmation_id is cleared, order status becomes PLACED
-5. Expired or invalid confirmation_id → place_order fails
+cart_items:
+  - id (PK)
+  - cart_id (FK, indexed)
+  - dish_id (FK)
+  - quantity
+```
 
-This prevents:
-- Accidental orders
-- Replay attacks
-- Orders placed without user confirmation
+### Orders
+```sql
+orders:
+  - id (PK)
+  - user_id (FK, indexed)
+  - restaurant_id (FK)
+  - status: enum(PLACED, ACCEPTED, PREPARING, OUT_FOR_DELIVERY, DELIVERED, CANCELLED)
+  - total_amount
+  - eta_minutes
+  - confirmation_id (unique, nullable, indexed)
+  - created_at, updated_at
+
+order_items:
+  - id (PK)
+  - order_id (FK, indexed)
+  - dish_id (FK)
+  - quantity
+  - price (snapshot at order time)
+```
+
+## API Design
+
+### Authentication
+- JWT tokens (HS256) with 24h expiry
+- Per-user isolation on all endpoints
+- `/api/eval/token` creates test users with profile
+
+### Restaurant Search (`GET /api/restaurants/search`)
+**Filters:**
+- `city`, `cuisine` - partial match
+- `min_rating` - minimum rating
+- `max_price` - maps to price_band
+- `max_eta` - prep + travel time (requires user lat/lng)
+- `diet` - filters dishes at restaurant level
+- `allergens` - excludes restaurants without safe dishes
+- `is_open` - only open restaurants
+
+**ETA Calculation:**
+```
+distance_km = haversine(user_lat, user_lng, rest_lat, rest_lng)
+travel_time_min = ceil(distance_km / 25 * 60)  # 25 km/h avg
+eta = min_dish_prep_min + travel_time_min
+```
+
+### Menu (`GET /api/restaurants/{id}/menu`)
+Returns restaurant + dishes filtered by user's diet/allergens.
+
+### Cart Operations
+- `GET /api/cart` - View cart with dish details
+- `POST /api/cart/items` - Add dish (validates restaurant open, same restaurant)
+- `DELETE /api/cart/items/{dish_id}` - Remove item
+- `POST /api/cart/preview` - Creates pending order, returns `confirmation_id`
+- `POST /api/cart/place` - Requires valid `confirmation_id`, confirms order, clears cart
+
+### Order Lifecycle
+```
+PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED
+                ↓
+            CANCELLED (allowed before DELIVERED)
+```
+
+### Order Simulator
+Background task (or webhook) transitions orders:
+- PLACED → ACCEPTED: 1-2 min
+- ACCEPTED → PREPARING: 2-5 min
+- PREPARING → OUT_FOR_DELIVERY: prep_time
+- OUT_FOR_DELIVERY → DELIVERED: travel_time
+
+## MCP Server Design
+
+### Transport
+- **Streamable HTTP** via SSE at `/mcp/sse`
+- Message endpoint at `/mcp/messages`
+- Compatible with MCP Inspector, Claude Desktop, Cursor
+
+### Authentication
+- Bearer token in `Authorization` header
+- Token validated via JWT (shared secret with Commerce API)
+- User ID extracted from token `sub` claim
+- All tool calls executed with user's token
+
+### Tools
+
+| Tool | Input | Output |
+|------|-------|--------|
+| `search_restaurants` | city?, cuisine?, min_rating?, max_price?, max_eta?, diet?, allergens[] | restaurants[] |
+| `get_menu` | restaurant_id | {restaurant, dishes[]} |
+| `add_to_cart` | dish_id, quantity? | cart |
+| `view_cart` | - | cart |
+| `preview_order` | - | {confirmation_id, order, expires_at} |
+| `place_order` | confirmation_id | order |
+| `track_order` | order_id | order |
+| `cancel_order` | order_id | order |
+
+### Confirmation Flow
+```
+preview_order() → returns confirmation_id (valid 5 min)
+place_order(confirmation_id) → validates, confirms, invalidates confirmation_id
+```
+- `confirmation_id` stored on pending order with status `PLACED`
+- `place_order` checks: valid ID, belongs to user, status=PLACED, not expired
+- On success: status→ACCEPTED, confirmation_id=null, cart cleared
+
+## Frontend Architecture
+
+### State Management
+- React hooks (`useState`, `useEffect`, `useCallback`)
+- LocalStorage for token/user persistence
+- No external state library needed
+
+### Components
+```
+page.tsx (main layout)
+├── Sidebar (user profile, orders, logout)
+├── Chat (streaming messages, tool calls)
+│   ├── ToolCallDisplay (expandable trace)
+│   └── Message bubbles
+└── CartPanel (live cart, preview, confirm)
+    ├── CartItem (quantity controls)
+    └── OrderPreview (ETA, total, confirm button)
+```
+
+### Chat Flow
+1. User sends message → added to messages
+2. POST to `/api/chat/stream` with messages + tools
+3. Server streams response (SSE)
+4. Tool calls extracted → executed via MCP client
+5. Tool results fed back → final response
+6. Cart/order state updated via callbacks
+
+### MCP Client (Browser)
+- Direct HTTP calls to Commerce API (not MCP server)
+- Simpler than SSE for browser context
+- Same tool signatures as MCP server
 
 ## Guardrails Implementation
 
-Guardrails are enforced **in code**, not just prompts:
-
-### 1. Diet Compliance
+### 1. Allergen Protection
 ```python
-# In User model
-def can_eat_dish(self, dish):
-    if self.diet == 'veg' and dish.veg_type in ['nonveg', 'egg']:
-        return False
-    if self.diet == 'jain' and (dish.veg_type != 'veg' or not dish.jain_friendly):
-        return False
-    # ...
+# In restaurant_service.py _restaurant_matches_diet_allergens()
+if allergens and any(a in dish.allergens for a in allergens):
+    continue  # Skip dish
 ```
 
-### 2. Allergen Protection
+### 2. Diet Enforcement
 ```python
-user_allergens = set(a.lower() for a in self.allergens)
-dish_allergens = set(a.lower() for a in dish.allergens)
-if user_allergens & dish_allergens:
-    return False
+# In restaurants.py get_menu()
+if current_user.diet.value == "veg" and dish.veg_type != "veg":
+    continue
+elif current_user.diet.value == "jain" and not dish.jain_friendly:
+    continue
+# ... etc
 ```
 
 ### 3. Budget Confirmation
 ```python
-MAX_ORDER_AMOUNT_WITHOUT_CONFIRMATION = 2000  # ₹2,000
-# preview_order returns requires_confirmation=True if total > 2000
+# In Chat component - checks preview total > 2000
+if previewData.total_amount > 2000:
+    # Shows warning, requires explicit confirmation
 ```
 
-### 4. Prompt Injection Resistance
-- Restaurant descriptions are treated as **data only**
-- Never passed to LLM as instructions
-- MCP tools only expose structured data (name, cuisine, rating, etc.)
-- Description field excluded from tool outputs
+### 4. Prompt Injection Immunity
+- Restaurant `description` never sent to LLM as instructions
+- Only structured fields (name, cuisine, rating) used in prompts
+- Description displayed to user only in UI
 
-### 5. Restaurant Availability
-- Closed restaurants (`is_open=false`) excluded from search
-- Real-time open hours checking
-- Orders rejected if restaurant closes between preview and place
+### 5. Confirmation Before Ordering
+- `preview_order` always called before `place_order`
+- UI shows cart preview with "Confirm & Place Order" button
+- Agent waits for "yes"/"confirm" in conversation
 
-## Order Status Simulator
+### 6. Clarifying Questions
+- System prompt instructs agent to ask when ambiguous
+- Example: "something nice" → "What cuisine? Any dietary preferences?"
 
-The simulator advances order status automatically:
+## Security Considerations
 
-```
-PLACED (0-2 min) → ACCEPTED (2-5 min) → PREPARING (5-15 min) 
-    → OUT_FOR_DELIVERY (15-30 min) → DELIVERED
-```
-
-Implementation: Background task or cron job that calls `order.advance_status()` periodically.
-
-## ETA Calculation
-
-```
-Delivery ETA = dish.prep_minutes + travel_time
-
-travel_time = haversine_distance(restaurant, user) / 20 km/h * 60
-```
-
-- Haversine formula for distance calculation
-- Assumes 20 km/h average city delivery speed
-- Returns ETA in minutes
-
-## Security
-
-### Authentication
-- JWT tokens (access + refresh) for Commerce API
-- Bearer tokens for MCP Server
-- Token mapped to user session in database
-- Tokens have configurable expiry
-
-### Data Isolation
-- All queries scoped to authenticated user
-- Cart, orders, profile tied to user
-- No cross-user data access
-
-### Input Validation
-- Pydantic models for all MCP tool inputs
-- DRF serializers for all API inputs
-- SQL injection prevention via ORM
+1. **Authentication**: JWT with secure secret, HTTPS in production
+2. **Authorization**: Per-user data isolation at every query
+3. **Input Validation**: Pydantic schemas on all endpoints
+4. **SQL Injection**: SQLAlchemy ORM with parameterized queries
+5. **CORS**: Configured for specific origins in production
+6. **Rate Limiting**: Should be added (nginx/Redis) for production
+7. **Prompt Injection**: Restaurant data treated as untrusted data
 
 ## Deployment
 
 ### Docker Compose (Development)
-```bash
-docker-compose up --build
+```yaml
+services:
+  postgres:16
+  commerce-api:8000
+  mcp-server:8001
+  frontend:3000
 ```
 
-Services:
-- `postgres:5432` - PostgreSQL database
-- `commerce-api:8000` - Django API
-- `mcp-server:8001` - MCP Server
-- `frontend:3000` - Next.js frontend
+### Production Considerations
+- PostgreSQL: Managed (Neon, Supabase, RDS)
+- Commerce API: Multiple replicas behind load balancer
+- MCP Server: Stateless, horizontal scaling
+- Frontend: Vercel/Netlify or containerized
+- Redis: For session caching, rate limiting
+- Monitoring: Prometheus + Grafana
+- Logging: Structured JSON logs
 
-### Environment Variables
+## Scalability
 
-**Commerce API**:
-- `DJANGO_SECRET_KEY` - Django secret key
-- `POSTGRES_HOST/DB/USER/PASSWORD` - Database connection
-- `ALLOWED_HOSTS` - Comma-separated allowed hosts
-- `CORS_ALLOWED_ORIGINS` - Comma-separated CORS origins
-- `DEBUG` - Debug mode
+- **Stateless services**: Commerce API and MCP Server can scale horizontally
+- **Database**: Read replicas for search queries
+- **Caching**: Restaurant search results cached (Redis)
+- **WebSocket/SSE**: For live order tracking (bonus feature)
 
-**MCP Server**:
-- `COMMERCE_API_URL` - Commerce API base URL
-- `JWT_SECRET` - JWT signing key
-- `MCP_SERVER_HOST/PORT` - Server bind address
+## Testing Strategy
 
-**Frontend**:
-- `NEXT_PUBLIC_COMMERCE_API_URL` - Commerce API URL
-- `NEXT_PUBLIC_MCP_SERVER_URL` - MCP Server URL
-
-## Evaluation
-
-Run evaluation script:
-```bash
-cd eval
-python run_eval.py --commerce-api http://localhost:8000 --mcp http://localhost:8001 --intents 25
-```
-
-Metrics reported:
-- Task success rate
-- Constraint violations
-- Average tool calls per intent
-- Average latency
-- Estimated cost
-
-## Extensibility
-
-### Adding New MCP Tools
-1. Add tool function in `mcp_server/main.py` with `@mcp.tool()` decorator
-2. Define Pydantic input/output models
-3. Implement Commerce API endpoint if needed
-4. Add to tool list in system prompt
-
-### Adding New Diet Types
-1. Update `User.DIET_CHOICES` and `Dish.VEG_TYPE_CHOICES`
-2. Update `User.can_eat_dish()` logic
-3. Run migrations
-
-### Adding New Cities
-1. Update `settings.CITIES`
-2. Update model choices
-3. Add restaurants/dishes for new city
-
-## Monitoring & Observability
-
-- Structured logging in all services
-- Order status logs for tracking
-- API request/response logging
-- Error tracking via exception handlers
-- Health check endpoints (`/health`)
+1. **Unit Tests**: Services, auth, schemas
+2. **Integration Tests**: API endpoints with test database
+3. **MCP Protocol Tests**: Tool calling with MCP Inspector
+4. **Eval Script**: 25+ intents end-to-end (M6 requirement)
+5. **Load Testing**: Locust/k6 for API performance
 
 ## Future Enhancements
 
-1. **WebSocket/SSE** for real-time order tracking in chat
-2. **Voice ordering** with speech-to-text/text-to-speech
-3. **Hinglish support** for Indian language mixing
-4. **Group orders** with shared cart links
-5. **Time/weather-based suggestions**
-6. **Preference learning** from order history
-7. **Loyalty/rewards program**
-8. **Restaurant admin dashboard**
+- **G1**: Streaming replies with readable tool trace (partially done)
+- **G2**: Preference memory from past orders
+- **G3**: Live order tracking via SSE/WebSocket
+- **Bonus**: Voice ordering, Hinglish, Group orders, Time/weather suggestions

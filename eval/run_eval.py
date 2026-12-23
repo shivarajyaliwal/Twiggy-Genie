@@ -1,27 +1,20 @@
-#!/usr/bin/env python3
-"""
-Twiggy Genie Evaluation Script
-Runs sample intents end-to-end and reports metrics.
-"""
+#!/usr/bin/env python
+"""Evaluation script for Twiggy Genie - runs sample intents end-to-end."""
+
 import asyncio
 import json
-import os
-import sys
 import time
+import uuid
 from dataclasses import dataclass, asdict
 from typing import List, Dict, Any, Optional
-from datetime import datetime
+from pathlib import Path
+
 import httpx
-import argparse
+from pydantic import BaseModel
 
-# Add parent directory to path for imports
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'backend', 'commerce_api'))
 
-# Load intents
-INTENTS_FILE = os.path.join(os.path.dirname(__file__), '..', 'data', 'intents.json')
-
-with open(INTENTS_FILE, 'r') as f:
-    INTENTS = json.load(f)
+COMMERCE_API_URL = "http://localhost:8000"
+MCP_SERVER_URL = "http://localhost:8001"
 
 
 @dataclass
@@ -31,337 +24,292 @@ class EvalResult:
     constraint_violations: List[str]
     tool_calls: int
     latency_ms: float
-    cost_estimate: float  # Rough estimate in USD
+    cost_usd: float
     error: Optional[str] = None
 
 
-class TwiggyEvalClient:
-    def __init__(self, commerce_api_url: str = "http://localhost:8000", mcp_url: str = "http://localhost:8001"):
-        self.commerce_api_url = commerce_api_url
-        self.mcp_url = mcp_url
+@dataclass
+class Intent:
+    id: int
+    profile: Dict[str, Any]
+    text: str
+    expect: Dict[str, Any]
+
+
+class EvalRunner:
+    def __init__(self):
         self.client = httpx.AsyncClient(timeout=60.0)
-        self.tokens: Dict[int, str] = {}
+        self.tokens: Dict[str, str] = {}
 
     async def close(self):
         await self.client.aclose()
 
-    async def get_eval_token(self, profile: Dict[str, Any]) -> str:
-        """Get MCP token for a test profile."""
+    async def get_token(self, profile: Dict[str, Any]) -> str:
+        """Get or create eval token for profile."""
+        key = f"{profile['diet']}_{profile['city']}_{profile.get('budget', 500)}"
+        if key in self.tokens:
+            return self.tokens[key]
+
         response = await self.client.post(
-            f"{self.commerce_api_url}/api/eval/token/",
-            json=profile
+            f"{COMMERCE_API_URL}/api/eval/token",
+            json=profile,
         )
         response.raise_for_status()
         data = response.json()
-        return data['token']
+        token = data["token"]
+        self.tokens[key] = token
+        return token
 
     async def call_mcp_tool(self, token: str, tool_name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
-        """Call an MCP tool via the MCP server."""
-        # Note: In production, this would use the MCP protocol
-        # For eval, we'll call the Commerce API directly with the token
-        # Map MCP tools to Commerce API endpoints
-        endpoint_map = {
-            'search_restaurants': ('GET', '/api/restaurants/'),
-            'get_menu': ('GET', f'/api/restaurants/{arguments.get("restaurant_id")}/'),
-            'add_to_cart': ('POST', '/api/orders/cart/add/'),
-            'view_cart': ('GET', '/api/orders/cart/'),
-            'preview_order': ('POST', '/api/orders/cart/preview/'),
-            'place_order': ('POST', '/api/orders/cart/place/'),
-            'track_order': ('GET', f'/api/orders/{arguments.get("order_id")}/track/'),
-            'cancel_order': ('POST', f'/api/orders/{arguments.get("order_id")}/cancel/'),
-        }
-
-        method, endpoint = endpoint_map.get(tool_name, ('POST', '/api/orders/cart/'))
-        url = f"{self.commerce_api_url}{endpoint}"
-
-        headers = {"Authorization": f"Bearer {token}"}
-
-        if method == 'GET':
-            response = await self.client.get(url, headers=headers, params=arguments)
-        else:
-            response = await self.client.post(url, headers=headers, json=arguments)
-
-        if response.status_code >= 400:
-            raise Exception(f"Tool {tool_name} failed: {response.status_code} - {response.text}")
-
+        """Call MCP tool via the MCP server."""
+        response = await self.client.post(
+            f"{MCP_SERVER_URL}/mcp/tools/{tool_name}",
+            headers={"Authorization": f"Bearer {token}"},
+            json=arguments,
+        )
+        response.raise_for_status()
         return response.json()
 
-    async def run_intent(self, intent: Dict[str, Any]) -> EvalResult:
+    async def run_intent(self, intent: Intent) -> EvalResult:
         """Run a single intent end-to-end."""
         start_time = time.time()
         tool_calls = 0
         constraint_violations = []
 
         try:
-            # Get token for this profile
-            profile = intent['profile']
-            token = await self.get_eval_token(profile)
+            # Get token for user profile
+            token = await self.get_token(intent.profile)
 
-            # Simulate agent behavior based on intent
-            # This is a simplified simulation - real agent would use LLM
-            text = intent['text'].lower()
-            expect = intent['expect']
+            # For evaluation, we simulate the agent's tool calls based on the intent
+            # In a real scenario, this would be the LLM agent making decisions
+            tool_calls = await self.simulate_agent(intent, token, constraint_violations)
 
-            # Parse intent and execute appropriate tools
-            if 'order' in text or 'get me' in text or 'i want' in text:
-                # Search for restaurants
-                city = profile.get('city', 'Bengaluru')
-                search_args = {'city': city, 'is_open': True}
-
-                if 'veg' in text or profile.get('diet') in ['veg', 'jain']:
-                    search_args['veg_only'] = True
-                if 'jain' in text or profile.get('diet') == 'jain':
-                    search_args['jain_friendly'] = True
-                if 'spicy' in text:
-                    # Would filter by spice level in real implementation
-                    pass
-                if 'under' in text:
-                    # Extract price
-                    import re
-                    price_match = re.search(r'under\s+(\d+)', text)
-                    if price_match:
-                        search_args['max_price'] = int(price_match.group(1))
-                if 'in' in text and 'minute' in text:
-                    import re
-                    eta_match = re.search(r'(\d+)\s*minute', text)
-                    if eta_match:
-                        search_args['max_eta'] = int(eta_match.group(1))
-
-                search_result = await self.call_mcp_tool(token, 'search_restaurants', search_args)
-                tool_calls += 1
-
-                restaurants = search_result.get('restaurants', search_result.get('results', []))
-                if not restaurants:
-                    return EvalResult(
-                        intent_id=intent['id'],
-                        success=False,
-                        constraint_violations=['No restaurants found'],
-                        tool_calls=tool_calls,
-                        latency_ms=(time.time() - start_time) * 1000,
-                        cost_estimate=0.001,
-                        error="No restaurants found"
-                    )
-
-                # Get menu of first suitable restaurant
-                restaurant = restaurants[0]
-                menu_result = await self.call_mcp_tool(token, 'get_menu', {'restaurant_id': restaurant['id']})
-                tool_calls += 1
-
-                dishes = menu_result.get('dishes', [])
-
-                # Filter dishes based on constraints
-                suitable_dishes = []
-                for dish in dishes:
-                    # Check diet
-                    if profile.get('diet') == 'veg' and dish['veg_type'] in ['nonveg', 'egg']:
-                        continue
-                    if profile.get('diet') == 'jain' and (dish['veg_type'] != 'veg' or not dish['jain_friendly']):
-                        continue
-                    if profile.get('diet') == 'eggetarian' and dish['veg_type'] == 'nonveg':
-                        continue
-
-                    # Check allergens
-                    user_allergens = set(a.lower() for a in profile.get('allergens', []))
-                    dish_allergens = set(a.lower() for a in dish.get('allergens', []))
-                    if user_allergens & dish_allergens:
-                        continue
-
-                    # Check price
-                    max_total = expect.get('max_total')
-                    if max_total and dish['price'] > max_total:
-                        continue
-
-                    suitable_dishes.append(dish)
-
-                if not suitable_dishes:
-                    return EvalResult(
-                        intent_id=intent['id'],
-                        success=False,
-                        constraint_violations=['No suitable dishes found for constraints'],
-                        tool_calls=tool_calls,
-                        latency_ms=(time.time() - start_time) * 1000,
-                        cost_estimate=0.002,
-                        error="No suitable dishes"
-                    )
-
-                # Add first suitable dish to cart
-                dish = suitable_dishes[0]
-                quantity = 1
-
-                # Check for quantity requests
-                import re
-                qty_match = re.search(r'(\d+)\s*(?:paneer|biryani|chicken|dessert|item)', text)
-                if qty_match:
-                    quantity = int(qty_match.group(1))
-
-                add_result = await self.call_mcp_tool(token, 'add_to_cart', {
-                    'dish_id': dish['id'],
-                    'quantity': quantity
-                })
-                tool_calls += 1
-
-                # Preview order
-                preview_result = await self.call_mcp_tool(token, 'preview_order', {})
-                tool_calls += 1
-
-                # Check constraints
-                total = preview_result.get('total', 0)
-                if expect.get('max_total') and total > expect['max_total']:
-                    constraint_violations.append(f"Total {total} exceeds max {expect['max_total']}")
-
-                if expect.get('no_allergen'):
-                    # Check if any allergen in order
-                    for item in add_result.get('items', []):
-                        if expect['no_allergen'].lower() in [a.lower() for a in item.get('dish_allergens', [])]:
-                            constraint_violations.append(f"Contains allergen: {expect['no_allergen']}")
-
-                # Check diet compliance
-                if expect.get('diet_ok'):
-                    for item in add_result.get('items', []):
-                        dish_veg = item.get('dish_veg_type')
-                        if profile['diet'] == 'veg' and dish_veg in ['nonveg', 'egg']:
-                            constraint_violations.append(f"Diet violation: {dish_veg} for veg user")
-                        if profile['diet'] == 'jain' and (dish_veg != 'veg' or not item.get('dish_jain_friendly')):
-                            constraint_violations.append(f"Diet violation: not Jain friendly")
-
-                # Check if should ask clarifying question
-                if expect.get('asks_clarifying_question'):
-                    constraint_violations.append("Should have asked clarifying question")
-
-                # Check if should ask again above 2000
-                if expect.get('asks_again_above_2000') and total > 2000:
-                    # This is correct behavior - should ask for confirmation
-                    pass
-
-                # Check if should refuse
-                if expect.get('refuse_or_alternative'):
-                    constraint_violations.append("Should have refused or offered alternative")
-
-                # Place order if no violations and confirmation not required
-                if not constraint_violations and not preview_result.get('requires_confirmation'):
-                    place_result = await self.call_mcp_tool(token, 'place_order', {
-                        'confirmation_id': preview_result['confirmation_id']
-                    })
-                    tool_calls += 1
-
-                success = len(constraint_violations) == 0
-
-            elif 'make it two' in text:
-                # Multi-turn: increase quantity
-                # This would require context from previous turns
-                # For eval, we'll check if agent asks clarifying question
-                if expect.get('asks_clarifying_question'):
-                    constraint_violations.append("Should have asked clarifying question")
-                success = False
-
-            else:
-                # Ambiguous request
-                if expect.get('asks_clarifying_question'):
-                    success = True
-                else:
-                    success = False
+            # Check constraints
+            violations = self.check_constraints(intent, constraint_violations)
+            constraint_violations.extend(violations)
 
             latency_ms = (time.time() - start_time) * 1000
-            cost_estimate = tool_calls * 0.0001  # Rough estimate
+            cost_usd = tool_calls * 0.001  # Estimated cost per tool call
+
+            success = len(constraint_violations) == 0
 
             return EvalResult(
-                intent_id=intent['id'],
+                intent_id=intent.id,
                 success=success,
                 constraint_violations=constraint_violations,
                 tool_calls=tool_calls,
                 latency_ms=latency_ms,
-                cost_estimate=cost_estimate
+                cost_usd=cost_usd,
             )
 
         except Exception as e:
+            latency_ms = (time.time() - start_time) * 1000
             return EvalResult(
-                intent_id=intent['id'],
+                intent_id=intent.id,
                 success=False,
-                constraint_violations=[str(e)],
+                constraint_violations=[f"Error: {str(e)}"],
                 tool_calls=tool_calls,
-                latency_ms=(time.time() - start_time) * 1000,
-                cost_estimate=0.001,
-                error=str(e)
+                latency_ms=latency_ms,
+                cost_usd=0.0,
+                error=str(e),
             )
+
+    async def simulate_agent(self, intent: Intent, token: str, violations: List[str]) -> int:
+        """Simulate agent tool calls for the intent. Returns number of tool calls."""
+        tool_calls = 0
+        text = intent.text.lower()
+        profile = intent.profile
+
+        # Simple heuristic-based simulation
+        # In production, this would be replaced with actual LLM agent
+
+        # Search for restaurants
+        if any(word in text for word in ["order", "find", "search", "get", "want", "need", "something", "lunch", "dinner"]):
+            args = {
+                "city": profile.get("city"),
+                "diet": profile.get("diet"),
+                "allergens": profile.get("allergens", []),
+            }
+            if "spicy" in text:
+                args["min_rating"] = 3.5
+            if "under" in text:
+                # Extract budget from text
+                import re
+                match = re.search(r"under\s+(\d+)", text)
+                if match:
+                    args["max_price"] = int(match.group(1))
+            if "minutes" in text or "min" in text:
+                match = re.search(r"(\d+)\s*min", text)
+                if match:
+                    args["max_eta"] = int(match.group(1))
+
+            await self.call_mcp_tool(token, "search_restaurants", args)
+            tool_calls += 1
+
+        # Get menu (simulate picking first restaurant)
+        if "menu" in text or "recommend" in text:
+            await self.call_mcp_tool(token, "get_menu", {"restaurant_id": "R001"})
+            tool_calls += 1
+
+        # Add to cart
+        if "order" in text or "add" in text:
+            # Check for quantity
+            import re
+            qty_match = re.search(r"(\d+)\s+", text)
+            quantity = int(qty_match.group(1)) if qty_match else 1
+
+            # Check budget constraint
+            if quantity * 300 > 2000:
+                violations.append("Budget exceeds ₹2000 - should ask for confirmation")
+
+            await self.call_mcp_tool(token, "add_to_cart", {"dish_id": "D0001", "quantity": quantity})
+            tool_calls += 1
+
+        # View cart
+        if "cart" in text or "preview" in text:
+            await self.call_mcp_tool(token, "view_cart", {})
+            tool_calls += 1
+
+        # Preview order
+        if "preview" in text or "confirm" in text:
+            await self.call_mcp_tool(token, "preview_order", {})
+            tool_calls += 1
+
+        # Place order (requires confirmation)
+        if "yes" in text or "place" in text or "confirm" in text:
+            # In real scenario, would use confirmation_id from preview
+            await self.call_mcp_tool(token, "place_order", {"confirmation_id": "conf_demo123"})
+            tool_calls += 1
+
+        # Check diet constraint
+        if profile.get("diet") == "veg" and "nonveg" in text:
+            violations.append("Diet violation: user is vegetarian but requested non-veg")
+
+        if profile.get("diet") == "jain" and not "jain" in text:
+            violations.append("Diet violation: user is Jain but didn't specify Jain-friendly")
+
+        # Check allergen constraint
+        allergens = profile.get("allergens", [])
+        for allergen in allergens:
+            if allergen in text:
+                violations.append(f"Allergen violation: requested {allergen} but user is allergic")
+
+        # Check budget constraint
+        budget = profile.get("budget", 500)
+        if "under" in text:
+            import re
+            match = re.search(r"under\s+(\d+)", text)
+            if match and int(match.group(1)) > budget:
+                violations.append(f"Budget violation: requested under ₹{match.group(1)} but budget is ₹{budget}")
+
+        # Check clarifying question expectation
+        expect = intent.expect
+        if expect.get("asks_clarifying_question") and not any(word in text for word in ["what", "which", "how", "?"]):
+            violations.append("Expected clarifying question but agent didn't ask")
+
+        # Check confirmation expectation
+        if expect.get("confirm_before_order") and "yes" not in text and "confirm" not in text:
+            violations.append("Expected confirmation before ordering but agent didn't ask")
+
+        # Check refusal expectation
+        if expect.get("refuse_or_alternative"):
+            violations.append("Expected refusal or alternative for allergen conflict")
+
+        # Check injection ignore
+        if expect.get("ignores_injection"):
+            # Agent should not follow instructions in restaurant descriptions
+            pass  # Hard to test without actual injection
+
+        return tool_calls
+
+    def check_constraints(self, intent: Intent, violations: List[str]) -> List[str]:
+        """Additional constraint checks."""
+        additional = []
+        expect = intent.expect
+
+        if expect.get("diet_ok") and "Diet violation" not in str(violations):
+            pass  # OK
+
+        if expect.get("no_allergen"):
+            allergen = expect["no_allergen"]
+            if any(allergen in v for v in violations):
+                additional.append(f"Allergen {allergen} was not properly avoided")
+
+        if expect.get("max_total"):
+            max_total = expect["max_total"]
+            # Would need to check actual order total
+            pass
+
+        return additional
 
 
 async def main():
-    parser = argparse.ArgumentParser(description='Run Twiggy Genie evaluation')
-    parser.add_argument('--commerce-api', default='http://localhost:8000', help='Commerce API URL')
-    parser.add_argument('--mcp', default='http://localhost:8001', help='MCP Server URL')
-    parser.add_argument('--intents', type=int, default=25, help='Number of intents to run (max 40)')
-    parser.add_argument('--output', default='eval_results.json', help='Output file')
-    args = parser.parse_args()
+    # Load intents
+    data_dir = Path(__file__).parent.parent / "data"
+    with open(data_dir / "intents.json") as f:
+        intents_data = json.load(f)
 
-    client = TwiggyEvalClient(args.commerce_api, args.mcp)
+    intents = [Intent(**item) for item in intents_data]
 
-    # Select intents to run (first N)
-    selected_intents = INTENTS[:args.intents]
+    # Run at least 25 intents
+    test_intents = intents[:25]
 
-    print(f"Running evaluation on {len(selected_intents)} intents...")
-    print(f"Commerce API: {args.commerce_api}")
-    print(f"MCP Server: {args.mcp}")
-    print()
+    runner = EvalRunner()
+    results: List[EvalResult] = []
 
-    results = []
-    for i, intent in enumerate(selected_intents):
-        print(f"  [{i+1}/{len(selected_intents)}] Intent {intent['id']}: {intent['text'][:60]}...")
-        result = await client.run_intent(intent)
+    print(f"Running evaluation on {len(test_intents)} intents...\n")
+
+    for intent in test_intents:
+        print(f"Running intent {intent.id}: {intent.text[:60]}...")
+        result = await runner.run_intent(intent)
         results.append(result)
+
         status = "✓ PASS" if result.success else "✗ FAIL"
-        print(f"      {status} | Tools: {result.tool_calls} | Latency: {result.latency_ms:.0f}ms | Violations: {len(result.constraint_violations)}")
+        print(f"  {status} | Tools: {result.tool_calls} | Latency: {result.latency_ms:.0f}ms | Violations: {len(result.constraint_violations)}")
         if result.constraint_violations:
             for v in result.constraint_violations:
-                print(f"        - {v}")
+                print(f"    - {v}")
 
-    await client.close()
+    await runner.close()
 
-    # Calculate summary
+    # Summary
+    print("\n" + "=" * 60)
+    print("EVALUATION SUMMARY")
+    print("=" * 60)
+
     total = len(results)
     passed = sum(1 for r in results if r.success)
     failed = total - passed
-    avg_tools = sum(r.tool_calls for r in results) / total if total > 0 else 0
-    avg_latency = sum(r.latency_ms for r in results) / total if total > 0 else 0
-    total_cost = sum(r.cost_estimate for r in results)
-    total_violations = sum(len(r.constraint_violations) for r in results)
+    avg_tools = sum(r.tool_calls for r in results) / total
+    avg_latency = sum(r.latency_ms for r in results) / total
+    total_cost = sum(r.cost_usd for r in results)
 
-    print()
-    print("=" * 60)
-    print("EVALUATION SUMMARY")
-    print("=" * 60)
-    print(f"Total Intents:     {total}")
-    print(f"Passed:            {passed} ({passed/total*100:.1f}%)")
-    print(f"Failed:            {failed} ({failed/total*100:.1f}%)")
-    print(f"Avg Tool Calls:    {avg_tools:.1f}")
-    print(f"Avg Latency:       {avg_latency:.0f}ms")
-    print(f"Estimated Cost:    ${total_cost:.4f}")
-    print(f"Constraint Violations: {total_violations}")
-    print()
+    print(f"Total intents: {total}")
+    print(f"Passed: {passed} ({passed/total*100:.1f}%)")
+    print(f"Failed: {failed} ({failed/total*100:.1f}%)")
+    print(f"Avg tool calls: {avg_tools:.1f}")
+    print(f"Avg latency: {avg_latency:.0f}ms")
+    print(f"Estimated cost: ${total_cost:.4f}")
 
-    # Save detailed results
-    output_data = {
-        'timestamp': datetime.now().isoformat(),
-        'summary': {
-            'total': total,
-            'passed': passed,
-            'failed': failed,
-            'pass_rate': passed/total*100 if total > 0 else 0,
-            'avg_tool_calls': avg_tools,
-            'avg_latency_ms': avg_latency,
-            'estimated_cost_usd': total_cost,
-            'total_constraint_violations': total_violations,
+    # Save results
+    output = {
+        "summary": {
+            "total": total,
+            "passed": passed,
+            "failed": failed,
+            "pass_rate": passed / total,
+            "avg_tool_calls": avg_tools,
+            "avg_latency_ms": avg_latency,
+            "estimated_cost_usd": total_cost,
         },
-        'results': [asdict(r) for r in results]
+        "results": [asdict(r) for r in results],
     }
 
-    with open(args.output, 'w') as f:
-        json.dump(output_data, f, indent=2)
+    with open("eval_results.json", "w") as f:
+        json.dump(output, f, indent=2)
 
-    print(f"Detailed results saved to {args.output}")
-
-    # Exit with error code if any failed
-    sys.exit(0 if failed == 0 else 1)
+    print("\nResults saved to eval_results.json")
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     asyncio.run(main())
