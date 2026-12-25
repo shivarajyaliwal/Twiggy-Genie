@@ -4,9 +4,22 @@
 
 Twiggy Genie is a three-component system enabling natural language food ordering via MCP (Model Context Protocol):
 
-1. **Twiggy Commerce API** - Core backend with restaurants, menus, carts, orders
-2. **Twiggy MCP Server** - Exposes commerce tools via MCP for AI assistants
-3. **Genie Web App** - Twiggy's own web agent using the same MCP tools
+1. **Twiggy Commerce API** - FastAPI + async PostgreSQL backend for auth, restaurants, menus, carts, orders, and live SSE status streaming
+2. **Twiggy MCP Server** - Stateless remote **Streamable HTTP** server at `/mcp` (plus legacy `/mcp/sse` and `/mcp/tools/{name}` HTTP bridge), authenticated per user with Bearer JWTs
+3. **Genie Web App** - Next.js 14 web agent calling the same MCP server tools, with voice ordering, Hinglish understanding, live bag, and real-time order tracking
+
+## Architecture Diagram
+
+```mermaid
+flowchart LR
+    U["User Browser (Voice / Hinglish / Chat)"] --> G["Genie Web App (Next.js 14 :3000)"]
+    E["External MCP Clients (Claude / Cursor / MCP Inspector)"] --> M["Twiggy MCP Server (:8001/mcp)"]
+    G -->|"POST /mcp/tools/*"| M
+    G -->|"POST /api/chat/stream (SSE)"| G
+    G -->|"Auth + GET /orders/{id}/stream (SSE)"| A["Twiggy Commerce API (FastAPI :8000)"]
+    M -->|"Bearer JWT per user"| A
+    A --> DB[("PostgreSQL 16 (120 restaurants, 3000 dishes)")]
+```
 
 ## Data Model
 
@@ -139,15 +152,16 @@ Background task (or webhook) transitions orders:
 ## MCP Server Design
 
 ### Transport
-- **Streamable HTTP** via SSE at `/mcp/sse`
-- Message endpoint at `/mcp/messages`
-- Compatible with MCP Inspector, Claude Desktop, Cursor
+- **Streamable HTTP** at **`/mcp`** (stateless `StreamableHTTPSessionManager` from official `mcp` Python SDK, registered directly as an ASGI route to avoid 307 trailing-slash redirects)
+- Legacy SSE at `/mcp/sse` + `/mcp/messages`
+- HTTP tool bridge at `GET /mcp/tools` and `POST /mcp/tools/{tool_name}` (used by Genie web client and `eval/run_eval.py`)
+- Compatible with MCP Inspector, Claude Desktop, Cursor, and official MCP SDK clients
 
 ### Authentication
-- Bearer token in `Authorization` header
+- Bearer token in `Authorization` header (returns `401` when missing or invalid)
 - Token validated via JWT (shared secret with Commerce API)
-- User ID extracted from token `sub` claim
-- All tool calls executed with user's token
+- Bound per request using Python `contextvars.ContextVar` to prevent cross-user token leakage
+- User ID extracted from token `sub` claim and forwarded to the Commerce API
 
 ### Tools
 
@@ -199,9 +213,8 @@ page.tsx (main layout)
 6. Cart/order state updated via callbacks
 
 ### MCP Client (Browser)
-- Direct HTTP calls to Commerce API (not MCP server)
-- Simpler than SSE for browser context
-- Same tool signatures as MCP server
+- Calls the **Twiggy MCP Server** (`POST /mcp/tools/{tool_name}`) with the user's Bearer JWT
+- Shares the exact same 8 tool contracts and server-side guardrails as external MCP clients
 
 ## Guardrails Implementation
 
@@ -288,9 +301,20 @@ services:
 4. **Eval Script**: 25+ intents end-to-end (M6 requirement)
 5. **Load Testing**: Locust/k6 for API performance
 
+## Key Trade-offs
+
+| Decision | Trade-off Chosen | Why |
+|----------|------------------|-----|
+| **Stateless Streamable HTTP (`/mcp`)** | `stateless=True` with `contextvars` per request | Scales horizontally with zero sticky sessions and eliminates cross-user token leakage across concurrent MCP calls. |
+| **Fresh UUID user per `POST /api/eval/token`** | Slight DB row growth vs. shared eval user | Guarantees strict per-user cart/order isolation across automated test runs and parallel MCP clients. |
+| **`pbkdf2_sha256` password hashing** | Pure-Python stdlib hashing vs. native `bcrypt` | Avoids `passlib`/`bcrypt>=4.1` C-extension incompatibilities and 72-byte password limits across Windows/Docker environments. |
+| **Elapsed-time order simulator** | Computed lazily on read/SSE stream vs. Celery/cron workers | Zero extra broker infrastructure, deterministic lifecycle progression (`ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED`), and works across restarts. |
+| **Code-enforced `confirmation_id` (5-min TTL)** | Extra `preview_order` round-trip before `place_order` | Makes prompt-injection attacks unable to place orders without explicit user confirmation. |
+| **Built-in agent + optional OpenAI-compatible LLM** | Deterministic parser vs. LLM-only | Guarantees the demo and guardrails work out-of-the-box with zero API keys while supporting full LLM tool calling whenever `OPENAI_API_KEY` is configured. |
+
 ## Future Enhancements
 
-- **G1**: Streaming replies with readable tool trace (partially done)
-- **G2**: Preference memory from past orders
-- **G3**: Live order tracking via SSE/WebSocket
-- **Bonus**: Voice ordering, Hinglish, Group orders, Time/weather suggestions
+- **G1**: Streaming replies with readable tool trace (**Done**)
+- **G2**: Preference memory from past orders (`"your usual from Meghana's?"`)
+- **G3**: Live order tracking via SSE (**Done** — sidebar `LiveOrderTracker`)
+- **Bonus**: Voice ordering input (`en-IN`), Hinglish, and IST time-of-day suggestions (**Done**); TTS voice output & group orders remain optional future work.

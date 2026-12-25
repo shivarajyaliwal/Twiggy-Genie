@@ -67,28 +67,63 @@ export interface MCPToolResult {
 }
 
 const COMMERCE_API_URL = process.env.NEXT_PUBLIC_COMMERCE_API_URL || "http://localhost:8000"
+const MCP_SERVER_URL = process.env.NEXT_PUBLIC_MCP_SERVER_URL || "http://localhost:8001"
 
-async function callAPI(
-  method: string,
-  path: string,
-  token: string,
-  data?: Record<string, unknown>
+async function callMCPServer(
+  toolName: MCPToolName,
+  args: Record<string, unknown>,
+  token: string
 ): Promise<unknown> {
-  const response = await fetch(`${COMMERCE_API_URL}${path}`, {
-    method,
+  const response = await fetch(`${MCP_SERVER_URL}/mcp/tools/${toolName}`, {
+    method: "POST",
     headers: {
       "Content-Type": "application/json",
       Authorization: `Bearer ${token}`,
     },
-    body: data ? JSON.stringify(data) : undefined,
+    body: JSON.stringify(args || {}),
   })
 
   if (!response.ok) {
-    const error = await response.text()
-    throw new Error(error || `API error: ${response.status}`)
+    let message = `MCP error: ${response.status}`
+    try {
+      const errBody = await response.json()
+      if (errBody && typeof errBody.detail === "string") {
+        message = errBody.detail
+      } else if (typeof errBody === "string") {
+        message = errBody
+      }
+    } catch {
+      const text = await response.text().catch(() => "")
+      if (text) message = text
+    }
+    throw new Error(message)
   }
 
   return response.json()
+}
+
+export async function updateCartItemQuantity(
+  dishId: string,
+  quantity: number,
+  token: string
+): Promise<MCPToolResult> {
+  try {
+    const response = await fetch(`${COMMERCE_API_URL}/api/cart/items/${dishId}`, {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ quantity }),
+    })
+    if (!response.ok) {
+      const err = await response.json().catch(() => ({ detail: `API error: ${response.status}` }))
+      throw new Error(err.detail || `API error: ${response.status}`)
+    }
+    return { success: true, data: await response.json() }
+  } catch (error) {
+    return { success: false, error: error instanceof Error ? error.message : "Unknown error" }
+  }
 }
 
 export async function executeMCPTool(
@@ -97,35 +132,22 @@ export async function executeMCPTool(
   token: string
 ): Promise<MCPToolResult> {
   try {
-    let result: unknown
+    const raw = (await callMCPServer(toolName, args, token)) as Record<string, unknown>
 
-    switch (toolName) {
-      case "search_restaurants":
-        result = await callAPI("GET", "/api/restaurants/search", token, undefined, args)
-        break
-      case "get_menu":
-        result = await callAPI("GET", `/api/restaurants/${args.restaurant_id}/menu`, token)
-        break
-      case "add_to_cart":
-        result = await callAPI("POST", "/api/cart/items", token, args)
-        break
-      case "view_cart":
-        result = await callAPI("GET", "/api/cart", token)
-        break
-      case "preview_order":
-        result = await callAPI("POST", "/api/cart/preview", token)
-        break
-      case "place_order":
-        result = await callAPI("POST", "/api/cart/place", token, args)
-        break
-      case "track_order":
-        result = await callAPI("GET", `/api/cart/orders/${args.order_id}`, token)
-        break
-      case "cancel_order":
-        result = await callAPI("POST", `/api/cart/orders/${args.order_id}/cancel`, token)
-        break
-      default:
-        throw new Error(`Unknown tool: ${toolName}`)
+    // Unwrap MCP server envelope shapes so UI components get the underlying entity cleanly
+    let result: unknown = raw
+    if (toolName === "search_restaurants" && raw && "restaurants" in raw) {
+      result = raw.restaurants
+    } else if (toolName === "add_to_cart" && raw && "cart" in raw) {
+      result = raw.cart
+    } else if (toolName === "view_cart" && raw && "cart" in raw) {
+      result = raw.cart
+    } else if (toolName === "place_order" && raw && "order" in raw) {
+      result = raw.order
+    } else if (toolName === "track_order" && raw && "order" in raw) {
+      result = raw.order
+    } else if (toolName === "cancel_order" && raw && "order" in raw) {
+      result = raw.order
     }
 
     return { success: true, data: result }
@@ -137,42 +159,84 @@ export async function executeMCPTool(
 export const toolDefinitions = [
   {
     name: "search_restaurants",
-    description: "Search for restaurants with filters like city, cuisine, price, rating, diet, allergens",
-    parameters: searchRestaurantsSchema,
+    description: "Search for open restaurants with filters like city, cuisine, price, ETA, rating, diet, allergens",
+    parameters: {
+      type: "object",
+      properties: {
+        city: { type: "string", description: "City name" },
+        cuisine: { type: "string", description: "Cuisine type" },
+        min_rating: { type: "number", description: "Minimum rating (1-5)" },
+        max_price: { type: "integer", description: "Maximum dish price in INR" },
+        max_eta: { type: "integer", description: "Maximum ETA in minutes" },
+        diet: { type: "string", description: "Diet: veg, nonveg, jain, eggetarian" },
+        allergens: { type: "array", items: { type: "string" }, description: "Allergens to avoid" },
+      },
+    },
   },
   {
     name: "get_menu",
-    description: "Get the menu for a specific restaurant",
-    parameters: getMenuSchema,
+    description: "Get the diet- and allergen-filtered menu for a specific restaurant",
+    parameters: {
+      type: "object",
+      properties: {
+        restaurant_id: { type: "string", description: "Restaurant ID (e.g., R001)" },
+      },
+      required: ["restaurant_id"],
+    },
   },
   {
     name: "add_to_cart",
     description: "Add a dish to the cart",
-    parameters: addToCartSchema,
+    parameters: {
+      type: "object",
+      properties: {
+        dish_id: { type: "string", description: "Dish ID (e.g., D0001)" },
+        quantity: { type: "integer", description: "Quantity", default: 1 },
+      },
+      required: ["dish_id"],
+    },
   },
   {
     name: "view_cart",
     description: "View current cart contents",
-    parameters: viewCartSchema,
+    parameters: { type: "object", properties: {} },
   },
   {
     name: "preview_order",
-    description: "Preview order and get a confirmation ID",
-    parameters: previewOrderSchema,
+    description: "Preview order and get a confirmation ID required before place_order",
+    parameters: { type: "object", properties: {} },
   },
   {
     name: "place_order",
-    description: "Place the order using confirmation ID from preview_order",
-    parameters: placeOrderSchema,
+    description: "Place the order using confirmation_id from preview_order",
+    parameters: {
+      type: "object",
+      properties: {
+        confirmation_id: { type: "string", description: "Confirmation ID from preview_order" },
+      },
+      required: ["confirmation_id"],
+    },
   },
   {
     name: "track_order",
     description: "Track order status",
-    parameters: trackOrderSchema,
+    parameters: {
+      type: "object",
+      properties: {
+        order_id: { type: "integer", description: "Order ID" },
+      },
+      required: ["order_id"],
+    },
   },
   {
     name: "cancel_order",
     description: "Cancel an order",
-    parameters: cancelOrderSchema,
+    parameters: {
+      type: "object",
+      properties: {
+        order_id: { type: "integer", description: "Order ID" },
+      },
+      required: ["order_id"],
+    },
   },
 ]

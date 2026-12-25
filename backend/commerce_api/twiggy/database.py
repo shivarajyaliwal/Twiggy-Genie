@@ -2,6 +2,7 @@
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase
+from contextlib import asynccontextmanager
 
 from twiggy.config import settings
 
@@ -24,6 +25,14 @@ async def drop_db():
         await conn.run_sync(Base.metadata.drop_all)
 
 
-async def get_session() -> AsyncSession:
-    async with async_session_maker() as session:
+@asynccontextmanager
+async def get_session():
+    session = async_session_maker()
+    try:
         yield session
+    finally:
+        await session.close()
+
+
+# Alias for backwards compatibility
+get_db = get_session

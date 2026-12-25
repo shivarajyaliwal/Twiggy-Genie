@@ -9,7 +9,18 @@ from twiggy.database import async_session_maker
 from twiggy.models import Restaurant, Dish
 
 
-DATA_DIR = Path(__file__).parent.parent.parent.parent / "data"
+def _resolve_data_dir() -> Path:
+    candidates = [
+        Path(__file__).parent.parent / "data",               # Docker: /app/data
+        Path(__file__).parent.parent.parent.parent / "data", # Local repo root: ./data
+    ]
+    for candidate in candidates:
+        if candidate.exists() and (candidate / "restaurants.json").exists():
+            return candidate
+    return candidates[1]
+
+
+DATA_DIR = _resolve_data_dir()
 
 
 async def seed_data():
@@ -21,7 +32,7 @@ async def seed_data():
             return
 
         # Load restaurants
-        with open(DATA_DIR / "restaurants.json") as f:
+        with open(DATA_DIR / "restaurants.json", encoding="utf-8") as f:
             restaurants_data = json.load(f)
 
         for r_data in restaurants_data:
@@ -44,7 +55,7 @@ async def seed_data():
         print(f"Seeded {len(restaurants_data)} restaurants")
 
         # Load dishes
-        with open(DATA_DIR / "dishes.json") as f:
+        with open(DATA_DIR / "dishes.json", encoding="utf-8") as f:
             dishes_data = json.load(f)
 
         for d_data in dishes_data:

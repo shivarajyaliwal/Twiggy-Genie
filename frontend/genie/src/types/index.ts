@@ -24,6 +24,7 @@ export interface Restaurant {
   open_hours: string
   is_open: boolean
   price_band: number
+  eta_minutes?: number
 }
 
 export interface Dish {
@@ -50,8 +51,18 @@ export interface Cart {
   id: number
   user_id: number
   items: CartItem[]
+  total?: number
   created_at: string
   updated_at: string
+}
+
+export interface OrderPreviewData {
+  confirmation_id: string
+  total_amount: number
+  eta_minutes: number
+  restaurant: Restaurant
+  items: Array<{ dish_id: string; quantity: number; price: number; name: string }>
+  expires_at?: string
 }
 
 export interface OrderItem {

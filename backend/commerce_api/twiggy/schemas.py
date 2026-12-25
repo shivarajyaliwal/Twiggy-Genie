@@ -2,7 +2,7 @@
 
 from datetime import datetime
 from typing import List, Optional
-from pydantic import BaseModel, EmailStr, Field, ConfigDict
+from pydantic import BaseModel, EmailStr, Field, ConfigDict, computed_field
 
 
 class DietType(str):
@@ -63,6 +63,9 @@ class EvalTokenRequest(BaseModel):
     allergens: List[str] = []
     city: str
     budget: int = 500
+    lat: Optional[float] = None
+    lng: Optional[float] = None
+    address: Optional[str] = None
 
 
 class EvalTokenResponse(BaseModel):
@@ -86,6 +89,7 @@ class RestaurantBase(BaseModel):
 
 class RestaurantResponse(RestaurantBase):
     model_config = ConfigDict(from_attributes=True)
+    eta_minutes: Optional[int] = None
 
 
 class RestaurantSearchParams(BaseModel):
@@ -134,6 +138,10 @@ class CartItemCreate(CartItemBase):
     pass
 
 
+class CartItemUpdate(BaseModel):
+    quantity: int = Field(..., ge=0)
+
+
 class CartItemResponse(CartItemBase):
     model_config = ConfigDict(from_attributes=True)
     id: int
@@ -148,6 +156,7 @@ class CartResponse(BaseModel):
     created_at: datetime
     updated_at: datetime
 
+    @computed_field
     @property
     def total(self) -> int:
         return sum(item.quantity * item.dish.price for item in self.items)
@@ -175,6 +184,7 @@ class OrderResponse(BaseModel):
     created_at: datetime
     updated_at: datetime
     items: List[OrderItemResponse]
+    restaurant: Optional[RestaurantResponse] = None
 
 
 class PreviewOrderResponse(BaseModel):

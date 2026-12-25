@@ -31,8 +31,19 @@ app.add_middleware(
 )
 
 app.include_router(auth.router)
+app.include_router(auth.eval_router)
 app.include_router(restaurants.router)
 app.include_router(cart.router)
+
+
+@app.get("/")
+async def root():
+    return {
+        "name": "Twiggy Commerce API",
+        "version": "1.0.0",
+        "docs": "/docs",
+        "health": "/health",
+    }
 
 
 @app.get("/health")
